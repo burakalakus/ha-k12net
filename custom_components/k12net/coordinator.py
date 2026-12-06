@@ -52,29 +52,32 @@ class Runtime:
         response=await self.hass.services.async_call('ai_task','generate_data',{'entity_id':self.config['ai_entity'],'task_name':'K12Net school action extraction','instructions':prompt,'structure':STRUCTURE},blocking=True,return_response=True)
         return parse_actions(response['data']['actions_json'],{t['uid'] for t in known})
     async def enrich_senders(self, rows):
-        """Backfill local task metadata, without re-running the AI."""
+        """Resolve senders of active tasks without re-running AI or changing task status."""
         by_id={msg_id(row):row for row in rows}
         sources={}
         for task in self.data['tasks'].values():
             sid=task.get('source_id')
             if sid and not task.get('sender') and task.get('status')!='completed' and not task.get('deleted') and not task.get('cancelled'):
                 sources.setdefault(sid,None)
-        found={}
-        for sid in list(sources)[:10]:
+        requested={}
+        for sid in list(sources)[:20]:
             try:
                 row=by_id.get(sid)
                 if row is None: row=await self.client.detail(sid)
-                name=await self.client.sender(row)
-                if name: found[sid]=name
+                if isinstance(row,dict): requested[sid]=row
             except Exception:
                 continue
+        found=await self.client.senders(requested)
         if found:
             async with self.lock:
                 updated=deepcopy(self.data)
                 for task in updated['tasks'].values():
-                    if not task.get('sender') and task.get('source_id') in found:
-                        task['sender']=found[task['source_id']]
+                    metadata=found.get(task.get('source_id'))
+                    if not task.get('sender') and metadata:
+                        task['sender']=metadata['name']
+                        task['sender_role_summary']=metadata['summary']
                 await self.save(updated)
+        self.stats['sender_lookup_requested']=len(requested)
         self.stats['resolved_senders']=sum(1 for t in self.data['tasks'].values() if t.get('sender') and t.get('status')!='completed' and not t.get('deleted') and not t.get('cancelled'))
     async def sync(self):
         if self.sync_lock.locked(): return

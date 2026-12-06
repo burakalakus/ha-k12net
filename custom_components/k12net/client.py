@@ -5,7 +5,7 @@ from urllib.parse import quote
 import aiohttp
 from .const import APP_ID,HAPP_ID
 from .model import SchemaError,records,msg_id,field
-from .sender import GUID, display_sender, name_from_payload
+from .sender import guid_key, display_sender, role_metadata, personal_metadata
 class AuthenticationError(Exception): pass
 class ApiError(Exception): pass
 class Client:
@@ -63,16 +63,30 @@ class Client:
     async def detail(self,mid):
         return await self.api('GET','Messages/Message/'+quote(mid,safe=''))
 
-    async def sender(self,row):
-        display=display_sender(row)
-        if display: return display
-        sid=field(row,'SenderID')
-        if not isinstance(sid,str) or not GUID.fullmatch(sid): return ''
-        if sid in self._sender_cache: return self._sender_cache[sid]
-        try:
-            value=await self.api('GET','Personal/GetNames/'+quote(sid,safe=''))
-            name=name_from_payload(value)
-        except Exception:
-            return ''
-        if name: self._sender_cache[sid]=name
-        return name
+
+    async def senders(self, rows):
+        """Resolve message senders in batches using the portal's authorized APIs."""
+        roles={}
+        people={}
+        result={}
+        for mid,row in rows.items():
+            role=field(row,'SenderRoleID')
+            person=field(row,'SenderID')
+            if guid_key(role): roles.setdefault(guid_key(role),role)
+            elif guid_key(person): people.setdefault(guid_key(person),person)
+            display=display_sender(row)
+            if display: result[mid]={'name':display,'summary':''}
+        role_payload=[]
+        person_payload=[]
+        if roles:
+            try: role_payload=await self.api('POST','PersonRoleSummary/PersonRoleSummary',list(roles.values()))
+            except Exception: pass
+        if people:
+            try: person_payload=await self.api('POST','Messages/PersonalInfos',list(people.values()))
+            except Exception: pass
+        for mid,row in rows.items():
+            try:
+                metadata=role_metadata(role_payload,row) if guid_key(field(row,'SenderRoleID')) else personal_metadata(person_payload,row)
+                if metadata: result[mid]=metadata
+            except (SchemaError,ValueError,TypeError): continue
+        return result
