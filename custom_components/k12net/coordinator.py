@@ -51,6 +51,31 @@ class Runtime:
                 + json.dumps({'message_date':msg['date'],'subject':msg['subject'],'body':msg['body'],'existing_tasks':known},ensure_ascii=False))
         response=await self.hass.services.async_call('ai_task','generate_data',{'entity_id':self.config['ai_entity'],'task_name':'K12Net school action extraction','instructions':prompt,'structure':STRUCTURE},blocking=True,return_response=True)
         return parse_actions(response['data']['actions_json'],{t['uid'] for t in known})
+    async def enrich_senders(self, rows):
+        """Backfill local task metadata, without re-running the AI."""
+        by_id={msg_id(row):row for row in rows}
+        sources={}
+        for task in self.data['tasks'].values():
+            sid=task.get('source_id')
+            if sid and not task.get('sender') and task.get('status')!='completed' and not task.get('deleted') and not task.get('cancelled'):
+                sources.setdefault(sid,None)
+        found={}
+        for sid in list(sources)[:10]:
+            try:
+                row=by_id.get(sid)
+                if row is None: row=await self.client.detail(sid)
+                name=await self.client.sender(row)
+                if name: found[sid]=name
+            except Exception:
+                continue
+        if found:
+            async with self.lock:
+                updated=deepcopy(self.data)
+                for task in updated['tasks'].values():
+                    if not task.get('sender') and task.get('source_id') in found:
+                        task['sender']=found[task['source_id']]
+                await self.save(updated)
+        self.stats['resolved_senders']=sum(1 for t in self.data['tasks'].values() if t.get('sender') and t.get('status')!='completed' and not t.get('deleted') and not t.get('cancelled'))
     async def sync(self):
         if self.sync_lock.locked(): return
         async with self.sync_lock:
@@ -90,6 +115,7 @@ class Runtime:
                         updated['processed'][mid]=msg['fingerprint']
                         await self.save(updated)
                         self.stats['processed_total']=len(self.data['processed'])
+                await self.enrich_senders(rows)
                 async with self.lock:
                     updated=deepcopy(self.data); updated['last_sync']=datetime.now(timezone.utc).isoformat(); updated['initialized']=True
                     self.error='pending' if pending else ('no_recent_unread' if rows and not selected else None)

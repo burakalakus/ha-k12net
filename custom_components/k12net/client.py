@@ -4,7 +4,8 @@ import re
 from urllib.parse import quote
 import aiohttp
 from .const import APP_ID,HAPP_ID
-from .model import SchemaError,records,msg_id
+from .model import SchemaError,records,msg_id,field
+from .sender import GUID, display_sender, name_from_payload
 class AuthenticationError(Exception): pass
 class ApiError(Exception): pass
 class Client:
@@ -17,6 +18,7 @@ class Client:
         self.session=aiohttp.ClientSession(headers={'AppID':APP_ID,'HAppID':HAPP_ID,'Content-Type':'application/json'},timeout=aiohttp.ClientTimeout(total=25))
         self._lock=asyncio.Lock()
         self._logged=False
+        self._sender_cache={}
     async def close(self): await self.session.close()
     async def _request(self,method,url,body=None):
         kwargs={'allow_redirects':False}
@@ -60,3 +62,17 @@ class Client:
         return None
     async def detail(self,mid):
         return await self.api('GET','Messages/Message/'+quote(mid,safe=''))
+
+    async def sender(self,row):
+        display=display_sender(row)
+        if display: return display
+        sid=field(row,'SenderID')
+        if not isinstance(sid,str) or not GUID.fullmatch(sid): return ''
+        if sid in self._sender_cache: return self._sender_cache[sid]
+        try:
+            value=await self.api('GET','Personal/GetNames/'+quote(sid,safe=''))
+            name=name_from_payload(value)
+        except Exception:
+            return ''
+        if name: self._sender_cache[sid]=name
+        return name

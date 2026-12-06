@@ -5,6 +5,7 @@ from homeassistant.components.todo import TodoItem,TodoItemStatus,TodoListEntity
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import callback
+from .sender import with_sender, without_sender
 async def async_setup_entry(hass,entry,async_add_entities):
     async_add_entities([SchoolTodo(entry.runtime_data)])
 class SchoolTodo(TodoListEntity):
@@ -21,7 +22,7 @@ class SchoolTodo(TodoListEntity):
     def refresh(self,write=True):
         tasks=[t for t in self.runtime.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled')]
         tasks.sort(key=lambda t:(t['status']=='completed',t.get('due_date') or '9999-12-31',t['title']))
-        self._attr_todo_items=[TodoItem(uid=t['uid'],summary=t['title'],description=t['description'],status=TodoItemStatus(t['status']),due=date.fromisoformat(t['due_date']) if t.get('due_date') else None) for t in tasks]
+        self._attr_todo_items=[TodoItem(uid=t['uid'],summary=t['title'],description=with_sender(t['description'],t.get('sender','')),status=TodoItemStatus(t['status']),due=date.fromisoformat(t['due_date']) if t.get('due_date') else None) for t in tasks]
         if write: self.async_write_ha_state()
     async def async_update_todo_item(self,item):
         async with self.runtime.lock:
@@ -29,7 +30,7 @@ class SchoolTodo(TodoListEntity):
             if not task or task.get('deleted') or task.get('cancelled'): raise HomeAssistantError('School task not found')
             if item.status is not None: task['status']=item.status.value
             if item.summary is not None: task['title']=item.summary
-            task['description']=item.description or ''
+            task['description']=without_sender(item.description,task.get('sender',''))
             task['due_date']=(item.due.date() if isinstance(item.due,datetime) else item.due).isoformat() if isinstance(item.due,date) else ''
             await self.runtime.save(updated)
     async def async_delete_todo_items(self,uids):
