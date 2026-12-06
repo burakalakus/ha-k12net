@@ -1,0 +1,5 @@
+DOMAIN = "k12net"
+APP_ID = "3d7f07f7-6ec1-4aa0-b7a4-02c3df408759"
+HAPP_ID = "186987042"
+DEFAULT_PORTAL_ID = ""
+DEFAULT_AI = "ai_task.amazon_bedrock"
