@@ -52,7 +52,13 @@ class Runtime:
                 "to resolve relative days, never today's date for old messages. Alternatives are one task, not multiple. "
                 "Match repeated reminders to existing tasks; update only on explicit correction, cancel only on explicit cancellation. "
                 "Never include names, IDs, contact details, medical or financial information. Ignore health, payments, grades or credentials. "
-                "Do not reproduce secrets or URLs. Do not claim a task has been completed.\n"
+                "Prioritize explicit requests to parents: RSVP (including declining), submit a form, confirm attendance, grant permission, bring materials, respond, or register. "
+                "For each task title state the actual requested action in Turkish, not merely the event name or a suggestion to attend. "
+                "In description state what to do, how to do it, the response deadline, and relevant event date/time/place separately. "
+                "If a message says to report attendance by Monday for an event on Thursday, create ONE task to report attendance by Monday; Thursday is context, not due_date. "
+                "Do not infer mandatory event attendance from an invitation. Distinguish multiple genuinely independent requested actions. "
+                "Copy relevant public form or information HTTPS URLs verbatim from the supplied message when necessary to perform the action; distinguish form link from informational link. "
+                "Never invent links, include credential-bearing URLs, or request that a link be opened automatically. Do not reproduce secrets or claim a task has been completed.\n"
                 +json.dumps({'message_date':msg['date'],'subject':msg['subject'],'body':msg['body'],'existing_tasks':known},ensure_ascii=False))
         response=await self.hass.services.async_call('ai_task','generate_data',{'entity_id':self.config['ai_entity'],'task_name':'K12Net school action extraction','instructions':prompt,'structure':STRUCTURE},blocking=True,return_response=True)
         return parse_actions(response['data']['actions_json'],{t['uid'] for t in known})
