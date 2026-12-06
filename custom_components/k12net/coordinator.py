@@ -11,6 +11,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 from .client import Client
 from .prompt import effective_config, OUTPUT_CONTRACT
+from .read_state import eligible
+from .sender import guid_key
 from .model import field,msg_id,message_date,normalize,parse_actions,apply_actions,SchemaError,DATE_FIELDS
 _LOGGER=logging.getLogger(__name__)
 MAX_AI_PER_SYNC=10
@@ -21,12 +23,14 @@ class Runtime:
         self.hass=hass; self.entry=entry; self.config=effective_config(entry)
         self.client=Client(entry.data)
         self.store=Store(hass,1,'k12net.'+entry.entry_id,private=True,atomic_writes=True)
-        self.data={'tasks':{},'processed':{},'last_sync':None,'initialized':False}
+        self.data={'tasks':{},'processed':{},'last_sync':None,'initialized':False,'read_queue':{},'read_confirmed':{}}
         self.lock=asyncio.Lock(); self.sync_lock=asyncio.Lock(); self.signal='k12net_update_'+entry.entry_id
         self.error=None; self.cancel_interval=None; self.background=None
         self.stats={}
     async def load(self):
         if (data:=await self.store.async_load()) is not None: self.data=data
+        self.data.setdefault('read_queue',{})
+        self.data.setdefault('read_confirmed',{})
     def start(self):
         self.cancel_interval=async_track_time_interval(self.hass,self._scheduled,timedelta(minutes=self.config['poll_minutes']))
         self._schedule()
@@ -79,6 +83,70 @@ class Runtime:
                 await self.save(updated)
         self.stats['sender_lookup_requested']=len(requested)
         self.stats['resolved_senders']=sum(1 for t in self.data['tasks'].values() if t.get('sender') and t.get('status')!='completed' and not t.get('deleted') and not t.get('cancelled'))
+
+    async def flush_reads(self, rows, unread_count):
+        """Drain explicit completion receipts without repeating AI extraction."""
+        queue=dict(list(self.data.get('read_queue',{}).items())[:20])
+        if not queue:
+            self.stats['read_sync_error']=None
+            return rows,unread_count
+        by_id={guid_key(msg_id(row)):row for row in rows}
+        candidates={}
+        acknowledged={}
+        discard={}
+        for source,fingerprint in queue.items():
+            if not eligible(self.data,source,fingerprint):
+                discard[source]=fingerprint
+                continue
+            row=by_id.get(guid_key(source))
+            if row is None:
+                # A missing row is only sufficient if the unread collection is complete.
+                if unread_count is not None and unread_count==len(rows):
+                    acknowledged[source]=fingerprint
+                continue
+            try:
+                if field(row,'Body','Content','MessageBody') is None:
+                    msg=normalize(row,await self.client.detail(msg_id(row)))
+                else:
+                    msg=normalize(row)
+            except Exception:
+                continue
+            if msg['fingerprint']!=fingerprint:
+                discard[source]=fingerprint
+                continue
+            if eligible(self.data,source,fingerprint) and self.data['read_queue'].get(source)==fingerprint:
+                candidates[source]=fingerprint
+        # Re-check local state just before dispatch; no lock is held during the remote call.
+        candidates={source:fp for source,fp in candidates.items()
+                    if eligible(self.data,source,fp) and self.data['read_queue'].get(source)==fp}
+        affected=set()
+        error=None
+        if candidates:
+            try:
+                affected=await self.client.mark_read(list(candidates))
+                for source,fp in candidates.items():
+                    if guid_key(source) in affected: acknowledged[source]=fp
+                if len(affected)<len(candidates): error='unconfirmed_response'
+            except Exception as exc:
+                error=type(exc).__name__
+                _LOGGER.warning('K12Net read receipt failed (%s); retained for retry',error)
+        async with self.lock:
+            updated=deepcopy(self.data)
+            for source,fp in discard.items():
+                if updated['read_queue'].get(source)==fp:
+                    updated['read_queue'].pop(source,None)
+            for source,fp in acknowledged.items():
+                if updated['read_queue'].get(source)==fp:
+                    updated['read_queue'].pop(source,None)
+                    updated['read_confirmed'][source]=fp
+            if updated!=self.data: await self.save(updated)
+        self.stats['read_sync_error']=error
+        self.stats['read_acknowledged_this_sync']=len(acknowledged)
+        if affected:
+            rows=[row for row in rows if guid_key(msg_id(row)) not in affected]
+            try: unread_count=await self.client.unread_count()
+            except Exception: unread_count=None
+        return rows,unread_count
     async def sync(self):
         if self.sync_lock.locked(): return
         async with self.sync_lock:
@@ -88,6 +156,7 @@ class Runtime:
                 except Exception: pass
                 # A count alone cannot detect replacements or edits.
                 rows=await self.client.unread()
+                rows,self.stats['unread_count']=await self.flush_reads(rows,self.stats['unread_count'])
                 self.stats['unread_returned']=len(rows)
                 dates=[message_date(field(row,*DATE_FIELDS)) for row in rows]
                 self.stats['newest_unread_date']=max(dates).isoformat() if dates else None

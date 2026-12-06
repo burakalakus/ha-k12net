@@ -1,4 +1,4 @@
-"""Native todo entity; edits are local."""
+"""Native todo entity; explicit completion schedules a K12Net read receipt."""
 from copy import deepcopy
 from datetime import date, datetime
 from homeassistant.components.todo import TodoItem,TodoItemStatus,TodoListEntity,TodoListEntityFeature
@@ -6,6 +6,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import callback
 from .sender import with_sender, without_sender
+from .read_state import queue_completion
 async def async_setup_entry(hass,entry,async_add_entities):
     async_add_entities([SchoolTodo(entry.runtime_data)])
 class SchoolTodo(TodoListEntity):
@@ -28,6 +29,7 @@ class SchoolTodo(TodoListEntity):
         async with self.runtime.lock:
             updated=deepcopy(self.runtime.data); task=updated['tasks'].get(item.uid)
             if not task or task.get('deleted') or task.get('cancelled'): raise HomeAssistantError('School task not found')
+            previous=task['status']
             if item.status is not None:
                 try:
                     task['status']=TodoItemStatus(item.status).value
@@ -36,7 +38,9 @@ class SchoolTodo(TodoListEntity):
             if item.summary is not None: task['title']=item.summary
             task['description']=without_sender(item.description,task.get('sender',''))
             task['due_date']=(item.due.date() if isinstance(item.due,datetime) else item.due).isoformat() if isinstance(item.due,date) else ''
+            queued=queue_completion(updated,task.get('source_id'),previous,task['status'])
             await self.runtime.save(updated)
+        if queued: self.runtime._schedule()
     async def async_delete_todo_items(self,uids):
         async with self.runtime.lock:
             updated=deepcopy(self.runtime.data)

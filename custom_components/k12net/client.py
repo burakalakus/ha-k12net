@@ -1,4 +1,4 @@
-"""Read-only cookie-based K12Net client."""
+"""Cookie-based K12Net client; only explicit task completion may mark a message read."""
 import asyncio
 import re
 from urllib.parse import quote
@@ -90,3 +90,13 @@ class Client:
                 if metadata: result[mid]=metadata
             except (SchemaError,ValueError,TypeError): continue
         return result
+
+    async def mark_read(self, message_ids):
+        """Only use the read-state endpoint. Never delete or mark messages unread."""
+        ids=list(dict.fromkeys(guid_key(mid) for mid in message_ids))
+        if not ids or not all(ids) or len(ids)>20:
+            raise ValueError('Invalid read-receipt IDs')
+        payload=await self.api('POST','Messages/SetDismissed/false',
+                               ['{'+mid+'}' for mid in ids])
+        return {guid_key(field(row,'ID')) for row in records(payload)
+                if guid_key(field(row,'ID')) in ids}

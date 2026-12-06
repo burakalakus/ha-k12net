@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "K12Net school account",
-        "description": "Read-only inbox integration. Recent message text and existing task summaries are sent to the AI provider you select. Global Bedrock inference can route outside the EU. Credentials remain on Home Assistant. Only enable processing if authorized to share this content with the AI provider.",
+        "description": "Fetches unread school messages. Completing all linked tasks marks the original message read in K12Net. Recent message text and existing task summaries are sent to the AI provider you select. Global Bedrock inference can route outside the EU. Credentials remain on Home Assistant. Only enable processing if authorized to share this content with the AI provider.",
         "data": {
           "auth_subdomain": "Login subdomain",
           "portal_subdomain": "School portal subdomain",

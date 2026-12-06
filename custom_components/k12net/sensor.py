@@ -17,7 +17,10 @@ class SyncSensor(Base):
         value=self.runtime.data['last_sync']; return datetime.fromisoformat(value) if value else None
 class StatusSensor(Base):
     @property
-    def extra_state_attributes(self): return dict(self.runtime.stats)
+    def extra_state_attributes(self):
+        return {**self.runtime.stats,
+                'read_pending':len(self.runtime.data.get('read_queue',{})),
+                'read_confirmed_total':len(self.runtime.data.get('read_confirmed',{}))}
     _attr_name='K12Net Sync Status'
     def __init__(self,runtime): self.runtime=runtime; self._attr_unique_id=runtime.entry.entry_id+'_status'
     @property
