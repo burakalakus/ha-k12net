@@ -1,12 +1,19 @@
 import hashlib
 from homeassistant import config_entries
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import selector
 import voluptuous as vol
 from .const import DOMAIN,DEFAULT_AI,DEFAULT_PORTAL_ID
 from .client import Client,AuthenticationError
+from .prompt import (DEFAULT_POLL_MINUTES, MIN_POLL_MINUTES, MAX_POLL_MINUTES,
+                     DEFAULT_LOOKBACK_DAYS, DEFAULT_PROMPT, MAX_PROMPT_LENGTH, effective_config)
 class Flow(config_entries.ConfigFlow,domain=DOMAIN):
-    VERSION=1
+    VERSION=2
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return K12OptionsFlow()
     async def async_step_user(self,user_input=None):
         errors={}
         if user_input is not None:
@@ -35,7 +42,30 @@ class Flow(config_entries.ConfigFlow,domain=DOMAIN):
                 vol.Required('password'):selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
                 vol.Required('list_name',default=data.get('list_name','Okul')):str,
                 vol.Required('ai_entity',default=data.get('ai_entity',DEFAULT_AI)):selector.EntitySelector(selector.EntitySelectorConfig(domain='ai_task')),
-                vol.Required('poll_minutes',default=data.get('poll_minutes',30)):vol.All(vol.Coerce(int),vol.Range(min=15,max=1440)),
+                vol.Required('poll_minutes',default=data.get('poll_minutes',DEFAULT_POLL_MINUTES)):vol.All(vol.Coerce(int),vol.Range(min=MIN_POLL_MINUTES,max=MAX_POLL_MINUTES)),
                 vol.Required('lookback_days',default=data.get('lookback_days',7)):vol.All(vol.Coerce(int),vol.Range(min=1,max=30)),
                 vol.Required('allow_ai',default=False):bool}
         return self.async_show_form(step_id='user',data_schema=vol.Schema(fields),errors=errors)
+
+class K12OptionsFlow(config_entries.OptionsFlowWithReload):
+    """Configure polling and extraction guidance without changing credentials."""
+    async def async_step_init(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            prompt = user_input["extraction_prompt"].strip()
+            if not prompt or len(prompt) > MAX_PROMPT_LENGTH:
+                errors["extraction_prompt"] = "invalid_prompt"
+            else:
+                user_input["extraction_prompt"] = prompt
+                return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
+        config = effective_config(self.config_entry)
+        values = user_input if user_input is not None else config
+        schema = vol.Schema({
+            vol.Required("poll_minutes", default=values["poll_minutes"]):
+                vol.All(vol.Coerce(int), vol.Range(min=MIN_POLL_MINUTES, max=MAX_POLL_MINUTES)),
+            vol.Required("lookback_days", default=values["lookback_days"]):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=30)),
+            vol.Required("extraction_prompt", default=values["extraction_prompt"]):
+                selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+        })
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
