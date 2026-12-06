@@ -18,7 +18,7 @@ class Flow(config_entries.ConfigFlow,domain=DOMAIN):
                 client=None
                 try:
                     client=Client(user_input)
-                    await client.inbox()
+                    await client.unread()
                     await self.async_set_unique_id(hashlib.sha256((user_input['portal_subdomain']+':'+user_input['username'].casefold()).encode()).hexdigest())
                     self._abort_if_unique_id_configured()
                     return self.async_create_entry(title='K12Net School Tasks',data=user_input)

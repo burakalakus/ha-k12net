@@ -46,5 +46,17 @@ class Client:
         items=records(await self.api('POST','Messages/Inbox'))
         for row in items: msg_id(row)
         return items
+    async def unread(self):
+        items=records(await self.api('POST','Messages/Unread'))
+        for row in items: msg_id(row)
+        return items
+    async def unread_count(self):
+        value=await self.api('GET','Messages/UnreadCount')
+        if isinstance(value,int) and not isinstance(value,bool) and value>=0: return value
+        if isinstance(value,str) and value.isdecimal(): return int(value)
+        if isinstance(value,dict):
+            for k,v in value.items():
+                if k.casefold() in ('count','unreadcount','data','result','value') and isinstance(v,int) and not isinstance(v,bool) and v>=0: return v
+        return None
     async def detail(self,mid):
         return await self.api('GET','Messages/Message/'+quote(mid,safe=''))

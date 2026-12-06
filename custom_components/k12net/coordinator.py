@@ -60,22 +60,30 @@ class Runtime:
         if self.sync_lock.locked(): return
         async with self.sync_lock:
             try:
-                self.stats={'inbox_count':None,'recent_count':None,'ai_calls':0,'processed_total':len(self.data['processed'])}
-                rows=await self.client.inbox()
-                self.stats['inbox_count']=len(rows)
+                self.stats={'source':'unread','unread_count':None,'unread_returned':None,'recent_count':None,'newest_unread_date':None,'ai_calls':0,'processed_total':len(self.data['processed'])}
+                try: self.stats['unread_count']=await self.client.unread_count()
+                except Exception: pass
+                # A count alone cannot detect replacements or edits.
+                rows=await self.client.unread()
+                self.stats['unread_returned']=len(rows)
+                dates=[message_date(field(row,*DATE_FIELDS)) for row in rows]
+                self.stats['newest_unread_date']=max(dates).isoformat() if dates else None
                 cutoff=dt_util.now().date()-timedelta(days=self.config['lookback_days'])
                 selected=[]
                 for row in rows:
                     stamp=message_date(field(row,*DATE_FIELDS))
                     if stamp>=cutoff: selected.append((stamp,row))
-                selected.sort(key=lambda x:x[0])
+                selected.sort(key=lambda x:(x[0], field(x[1],'InsertIndex') if isinstance(field(x[1],'InsertIndex'),int) else 0))
                 self.stats['recent_count']=len(selected)
                 if len(selected)>MAX_DETAILS: raise SchemaError('Recent inbox exceeds safe processing limit')
                 calls=0; pending=False
                 for _,row in selected:
                     mid=msg_id(row)
-                    detail=await self.client.detail(mid)
-                    msg=normalize(row,detail)
+                    # The unread list contains the complete message; only fetch detail when body is absent.
+                    if field(row,'Body','Content','MessageBody') is not None:
+                        msg=normalize(row)
+                    else:
+                        msg=normalize(row,await self.client.detail(mid))
                     if self.data['processed'].get(mid)==msg['fingerprint']: continue
                     if calls>=MAX_AI_PER_SYNC: pending=True; break
                     known=[{'uid':t['uid'],'title':t['title'],'due_date':t.get('due_date',''),'status':t['status']} for t in self.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled') and (not t.get('due_date') or t['due_date']>=cutoff.isoformat())][:100]
@@ -89,7 +97,7 @@ class Runtime:
                         self.stats['processed_total']=len(self.data['processed'])
                 async with self.lock:
                     updated=deepcopy(self.data); updated['last_sync']=datetime.now(timezone.utc).isoformat(); updated['initialized']=True
-                    self.error='pending' if pending else None
+                    self.error='pending' if pending else ('no_recent_unread' if rows and not selected else None)
                     await self.save(updated)
             except asyncio.CancelledError: raise
             except Exception as exc:
