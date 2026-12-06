@@ -23,6 +23,7 @@ class Runtime:
         self.data={'tasks':{},'processed':{},'last_sync':None,'initialized':False}
         self.lock=asyncio.Lock(); self.sync_lock=asyncio.Lock(); self.signal='k12net_update_'+entry.entry_id
         self.error=None; self.cancel_interval=None; self.background=None
+        self.stats={}
     async def load(self):
         if (data:=await self.store.async_load()) is not None: self.data=data
     def start(self):
@@ -59,13 +60,16 @@ class Runtime:
         if self.sync_lock.locked(): return
         async with self.sync_lock:
             try:
+                self.stats={'inbox_count':None,'recent_count':None,'ai_calls':0,'processed_total':len(self.data['processed'])}
                 rows=await self.client.inbox()
+                self.stats['inbox_count']=len(rows)
                 cutoff=dt_util.now().date()-timedelta(days=self.config['lookback_days'])
                 selected=[]
                 for row in rows:
                     stamp=message_date(field(row,*DATE_FIELDS))
                     if stamp>=cutoff: selected.append((stamp,row))
                 selected.sort(key=lambda x:x[0])
+                self.stats['recent_count']=len(selected)
                 if len(selected)>MAX_DETAILS: raise SchemaError('Recent inbox exceeds safe processing limit')
                 calls=0; pending=False
                 for _,row in selected:
@@ -76,11 +80,13 @@ class Runtime:
                     if calls>=MAX_AI_PER_SYNC: pending=True; break
                     known=[{'uid':t['uid'],'title':t['title'],'due_date':t.get('due_date',''),'status':t['status']} for t in self.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled') and (not t.get('due_date') or t['due_date']>=cutoff.isoformat())][:100]
                     actions=await self.extract(msg,known); calls+=1
+                    self.stats['ai_calls']=calls
                     async with self.lock:
                         updated=deepcopy(self.data)
                         apply_actions(updated['tasks'],actions,mid)
                         updated['processed'][mid]=msg['fingerprint']
                         await self.save(updated)
+                        self.stats['processed_total']=len(self.data['processed'])
                 async with self.lock:
                     updated=deepcopy(self.data); updated['last_sync']=datetime.now(timezone.utc).isoformat(); updated['initialized']=True
                     self.error='pending' if pending else None

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from homeassistant.components.todo import TodoItem,TodoItemStatus,TodoListEntity,TodoListEntityFeature
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import callback
 async def async_setup_entry(hass,entry,async_add_entities):
     async_add_entities([SchoolTodo(entry.runtime_data)])
 class SchoolTodo(TodoListEntity):
@@ -16,6 +17,7 @@ class SchoolTodo(TodoListEntity):
         await super().async_added_to_hass()
         self.async_on_remove(async_dispatcher_connect(self.hass,self.runtime.signal,self.refresh))
         self.refresh()
+    @callback
     def refresh(self,write=True):
         tasks=[t for t in self.runtime.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled')]
         tasks.sort(key=lambda t:(t['status']=='completed',t.get('due_date') or '9999-12-31',t['title']))
