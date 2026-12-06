@@ -28,7 +28,11 @@ class SchoolTodo(TodoListEntity):
         async with self.runtime.lock:
             updated=deepcopy(self.runtime.data); task=updated['tasks'].get(item.uid)
             if not task or task.get('deleted') or task.get('cancelled'): raise HomeAssistantError('School task not found')
-            if item.status is not None: task['status']=item.status.value
+            if item.status is not None:
+                try:
+                    task['status']=TodoItemStatus(item.status).value
+                except (ValueError, TypeError):
+                    raise HomeAssistantError('Invalid school task status') from None
             if item.summary is not None: task['title']=item.summary
             task['description']=without_sender(item.description,task.get('sender',''))
             task['due_date']=(item.due.date() if isinstance(item.due,datetime) else item.due).isoformat() if isinstance(item.due,date) else ''
