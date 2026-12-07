@@ -33,7 +33,7 @@
     "step": {
       "init": {
         "title": "K12Net settings",
-        "description": "Change polling and AI extraction guidance. Saving reloads only K12Net. Existing tasks and processed message history are preserved. Previously processed messages are not automatically reprocessed. The JSON response contract and privacy safeguards remain fixed.",
+        "description": "Change polling and AI extraction guidance. Saving reloads only K12Net. Existing tasks and processed message history are preserved. After a prompt change, recent unread messages with no linked task may be evaluated once again. Existing tasks and completion records are not rewritten by that recheck. The JSON response contract and privacy safeguards remain fixed.",
         "data": {
           "poll_minutes": "Poll interval (minutes)",
           "lookback_days": "Recent message lookback (days)",

@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
 import json
+import hashlib
 import logging
 from homeassistant.core import callback
 from homeassistant.helpers.storage import Store
@@ -27,10 +28,13 @@ class Runtime:
         self.lock=asyncio.Lock(); self.sync_lock=asyncio.Lock(); self.signal='k12net_update_'+entry.entry_id
         self.error=None; self.cancel_interval=None; self.background=None
         self.stats={}
+        self.prompt_revision=hashlib.sha256(self.config['extraction_prompt'].encode('utf-8')).hexdigest()
     async def load(self):
         if (data:=await self.store.async_load()) is not None: self.data=data
         self.data.setdefault('read_queue',{})
         self.data.setdefault('read_confirmed',{})
+        self.data.setdefault('processed_prompt',{})
+        self.data.setdefault('decisions',{})
     def start(self):
         self.cancel_interval=async_track_time_interval(self.hass,self._scheduled,timedelta(minutes=self.config['poll_minutes']))
         self._schedule()
@@ -151,7 +155,7 @@ class Runtime:
         if self.sync_lock.locked(): return
         async with self.sync_lock:
             try:
-                self.stats={'poll_minutes':self.config['poll_minutes'],'source':'unread','unread_count':None,'unread_returned':None,'recent_count':None,'newest_unread_date':None,'ai_calls':0,'processed_total':len(self.data['processed'])}
+                self.stats={'poll_minutes':self.config['poll_minutes'],'source':'unread','unread_count':None,'unread_returned':None,'recent_count':None,'newest_unread_date':None,'ai_calls':0,'rechecked_unlinked':0,'tasks_created':0,'processed_total':len(self.data['processed'])}
                 try: self.stats['unread_count']=await self.client.unread_count()
                 except Exception: pass
                 # A count alone cannot detect replacements or edits.
@@ -176,15 +180,33 @@ class Runtime:
                         msg=normalize(row)
                     else:
                         msg=normalize(row,await self.client.detail(mid))
-                    if self.data['processed'].get(mid)==msg['fingerprint']: continue
+                    unchanged=self.data['processed'].get(mid)==msg['fingerprint']
+                    # A changed prompt may recover previously skipped messages. Never
+                    # re-evaluate unchanged messages already linked to any task/tombstone.
+                    linked=any(t.get('source_id')==mid for t in self.data['tasks'].values())
+                    replay=(unchanged and not linked
+                            and mid not in self.data['read_confirmed']
+                            and mid not in self.data['read_queue']
+                            and self.data['processed_prompt'].get(mid)!=self.prompt_revision)
+                    if unchanged and not replay: continue
                     if calls>=MAX_AI_PER_SYNC: pending=True; break
                     known=[{'uid':t['uid'],'title':t['title'],'due_date':t.get('due_date',''),'status':t['status']} for t in self.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled') and (not t.get('due_date') or t['due_date']>=cutoff.isoformat())][:100]
                     actions=await self.extract(msg,known); calls+=1
                     self.stats['ai_calls']=calls
                     async with self.lock:
                         updated=deepcopy(self.data)
+                        # Historical rechecks may discover missing tasks, but must
+                        # not rewrite or cancel existing tasks based on an old message.
+                        if replay:
+                            actions=[a for a in actions if a['operation']=='create']
+                            self.stats['rechecked_unlinked']+=1
+                        before=set(updated['tasks'])
                         apply_actions(updated['tasks'],actions,mid)
+                        created=len(set(updated['tasks'])-before)
+                        self.stats['tasks_created']+=created
                         updated['processed'][mid]=msg['fingerprint']
+                        updated['processed_prompt'][mid]=self.prompt_revision
+                        updated['decisions'][mid]={'date':msg['date'],'evaluated_at':datetime.now(timezone.utc).isoformat(),'actions':len(actions),'created':created,'rechecked':replay}
                         await self.save(updated)
                         self.stats['processed_total']=len(self.data['processed'])
                 await self.enrich_senders(rows)
