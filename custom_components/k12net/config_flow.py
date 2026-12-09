@@ -47,6 +47,61 @@ class Flow(config_entries.ConfigFlow,domain=DOMAIN):
                 vol.Required('allow_ai',default=False):bool}
         return self.async_show_form(step_id='user',data_schema=vol.Schema(fields),errors=errors)
 
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Validate account configuration without exposing the saved password."""
+        entry = self._get_reconfigure_entry()
+        original = dict(entry.data)
+        errors = {}
+        values = original if user_input is None else user_input
+        if user_input is not None:
+            candidate = {**original, **user_input}
+            candidate["password"] = user_input.get("password") or original["password"]
+            for key in ("auth_subdomain", "portal_subdomain", "portal_id", "username", "list_name"):
+                candidate[key] = candidate[key].strip()
+            candidate["auth_subdomain"] = candidate["auth_subdomain"].lower()
+            candidate["portal_subdomain"] = candidate["portal_subdomain"].lower()
+            # The stored task ledger and queued read receipts belong to this account.
+            # Do not repoint an existing config entry to another account or portal.
+            if (candidate["portal_subdomain"].casefold() != original["portal_subdomain"].casefold()
+                or candidate["username"].casefold() != original["username"].casefold()
+                or candidate["portal_id"].strip("{}").casefold() != original["portal_id"].strip("{}").casefold()):
+                errors["base"] = "different_account"
+            elif not candidate.get("allow_ai"):
+                errors["base"] = "consent_required"
+            elif not candidate["list_name"]:
+                errors["list_name"] = "invalid_list_name"
+            elif not candidate["ai_entity"].startswith("ai_task.") or self.hass.states.get(candidate["ai_entity"]) is None:
+                errors["base"] = "ai_unavailable"
+            else:
+                client = None
+                try:
+                    client = Client(candidate)
+                    await client.unread()
+                    await self.async_set_unique_id(hashlib.sha256((candidate["portal_subdomain"]+":"+candidate["username"].casefold()).encode()).hexdigest())
+                    self._abort_if_unique_id_mismatch(reason="different_account")
+                    return self.async_update_reload_and_abort(entry, data_updates=candidate)
+                except AuthenticationError:
+                    errors["base"] = "invalid_auth"
+                except AbortFlow:
+                    raise
+                except Exception:
+                    errors["base"] = "cannot_connect"
+                finally:
+                    if client is not None:
+                        await client.close()
+        fields = {
+            vol.Required("auth_subdomain", default=values.get("auth_subdomain", "okul")): str,
+            vol.Required("portal_subdomain", default=values.get("portal_subdomain", "")): str,
+            vol.Required("portal_id", default=values.get("portal_id", "")): str,
+            vol.Required("username", default=values.get("username", "")): str,
+            vol.Optional("password"): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+            vol.Required("list_name", default=values.get("list_name", "Okul")): str,
+            vol.Required("ai_entity", default=values.get("ai_entity", DEFAULT_AI)): selector.EntitySelector(selector.EntitySelectorConfig(domain="ai_task")),
+            vol.Required("allow_ai", default=False): bool,
+        }
+        return self.async_show_form(step_id="reconfigure", data_schema=vol.Schema(fields), errors=errors)
+
 class K12OptionsFlow(config_entries.OptionsFlowWithReload):
     """Configure polling and extraction guidance without changing credentials."""
     async def async_step_init(self, user_input=None):

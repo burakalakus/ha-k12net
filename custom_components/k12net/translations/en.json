@@ -17,16 +17,41 @@
           "lookback_days": "Recent message lookback (days)",
           "allow_ai": "Allow sending school message content to selected AI provider"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure K12Net account",
+        "description": "Update your existing K12Net account settings, password, to-do list name or AI Task provider. Leave the password empty to keep it. Existing tasks, completion history and polling options are preserved. To use a different school portal or account, add a separate integration. Recent message text and task summaries are sent to the selected AI provider; only enable this if authorized.",
+        "data": {
+          "auth_subdomain": "Login subdomain",
+          "portal_subdomain": "School portal subdomain",
+          "portal_id": "Student portal ID",
+          "username": "K12Net username",
+          "password": "K12Net password",
+          "list_name": "To-do list name",
+          "ai_entity": "AI Task provider",
+          "allow_ai": "Allow sending school message content to selected AI provider"
+        },
+        "data_description": {
+          "password": "Leave blank to keep the existing password.",
+          "portal_subdomain": "Must identify the existing school portal.",
+          "portal_id": "Must identify the existing portal.",
+          "username": "Must identify the existing account.",
+          "allow_ai": "Confirm authorization to send message content to the selected AI provider."
+        }
       }
     },
     "error": {
       "consent_required": "AI processing consent is required.",
       "invalid_auth": "K12Net authentication failed.",
       "cannot_connect": "K12Net login or inbox validation failed. Check account, portal and API compatibility.",
-      "ai_unavailable": "The selected AI Task entity does not exist."
+      "ai_unavailable": "The selected AI Task entity does not exist.",
+      "different_account": "These settings identify a different school portal or account. Add a separate K12Net integration to keep task histories isolated.",
+      "invalid_list_name": "Enter a non-empty to-do list name."
     },
     "abort": {
-      "already_configured": "This account is already configured."
+      "already_configured": "This account is already configured.",
+      "different_account": "These settings identify a different school portal or account. Add a separate K12Net integration to keep task histories isolated.",
+      "reconfigure_successful": "K12Net account settings updated."
     }
   },
   "options": {

@@ -5,6 +5,9 @@ Prototype Home Assistant 2026.11+ integration. Fetches recent unread parent-port
 ## Setup
 Add this repository to Marketplace as an integration, download, restart, and add K12Net School Tasks in Devices & Services. Enter your own login and school portal subdomains, student portal ID, account credentials, task list name and AI Task entity. Do not commit credentials. Defaults: 5-minute polls, seven-day rolling lookback, ten AI calls per poll. Explicit consent is required: recent message subjects and bodies and relevant task summaries are sent to the selected AI provider. Global Bedrock can route outside the EU. Only enable if authorized to share school content. Credentials stay in HA.
 
+## Change settings after installation
+Open Settings > Devices & services > K12Net School Tasks > the entry’s three-dot menu > Reconfigure to change the login subdomain, password, to-do list name or AI Task provider. Leave the password blank to retain the stored password. Confirm AI consent and submit; the integration validates the credentials before saving and reloads only its own config entry. A different school portal, portal ID or username requires a separate config entry to isolate tasks, message history and read receipts. Poll interval, lookback and extraction guidance remain in Configure (options).
+
 ## Entities
 - `todo.<list_name>`: native local to-do entity with due dates and completion.
 - `sensor.k12net_last_sync`: last completed poll.
