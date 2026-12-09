@@ -4,27 +4,16 @@
     "step": {
       "user": {
         "title": "K12Net school account",
-        "description": "Fetches unread school messages. Completing all linked tasks marks the original message read in K12Net. Recent message text and existing task summaries are sent to the AI provider you select. Global Bedrock inference can route outside the EU. Credentials remain on Home Assistant. Only enable processing if authorized to share this content with the AI provider.",
+        "description": "Enter your K12Net login credentials. Available student and parent portals are discovered automatically.",
         "data": {
-          "auth_subdomain": "Login subdomain",
-          "portal_subdomain": "School portal subdomain",
-          "portal_id": "Student portal ID",
           "username": "K12Net username",
-          "password": "K12Net password",
-          "list_name": "To-do list name",
-          "ai_entity": "AI Task provider",
-          "poll_minutes": "Poll interval (minutes)",
-          "lookback_days": "Recent message lookback (days)",
-          "allow_ai": "Allow sending school message content to selected AI provider"
+          "password": "K12Net password"
         }
       },
       "reconfigure": {
         "title": "Reconfigure K12Net account",
-        "description": "Update your existing K12Net account settings, password, to-do list name or AI Task provider. Leave the password empty to keep it. Existing tasks, completion history and polling options are preserved. To use a different school portal or account, add a separate integration. Recent message text and task summaries are sent to the selected AI provider; only enable this if authorized.",
+        "description": "Update your existing account password, to-do list name or AI Task provider. Leave the password empty to keep it. Existing tasks and options are preserved. For another account or school portal, add a separate integration. Confirm authorization to send school content to the selected AI provider.",
         "data": {
-          "auth_subdomain": "Login subdomain",
-          "portal_subdomain": "School portal subdomain",
-          "portal_id": "Student portal ID",
           "username": "K12Net username",
           "password": "K12Net password",
           "list_name": "To-do list name",
@@ -33,10 +22,26 @@
         },
         "data_description": {
           "password": "Leave blank to keep the existing password.",
-          "portal_subdomain": "Must identify the existing school portal.",
-          "portal_id": "Must identify the existing portal.",
           "username": "Must identify the existing account.",
           "allow_ai": "Confirm authorization to send message content to the selected AI provider."
+        }
+      },
+      "portal": {
+        "title": "Select school portal",
+        "description": "Select the student or parent portal to connect.",
+        "data": {
+          "portal": "School portal"
+        }
+      },
+      "settings": {
+        "title": "School task settings",
+        "description": "Selected portal: {portal}. Fetches unread school messages. Completing all linked tasks marks the original message read in K12Net. Recent message text and existing task summaries are sent to the AI provider you select. Global Bedrock inference can route outside the EU. Credentials remain on Home Assistant. Only enable processing if authorized to share this content with the AI provider.",
+        "data": {
+          "list_name": "To-do list name",
+          "ai_entity": "AI Task provider",
+          "poll_minutes": "Poll interval (minutes)",
+          "lookback_days": "Recent message lookback (days)",
+          "allow_ai": "Allow sending school message content to selected AI provider"
         }
       }
     },
@@ -46,7 +51,10 @@
       "cannot_connect": "K12Net login or inbox validation failed. Check account, portal and API compatibility.",
       "ai_unavailable": "The selected AI Task entity does not exist.",
       "different_account": "These settings identify a different school portal or account. Add a separate K12Net integration to keep task histories isolated.",
-      "invalid_list_name": "Enter a non-empty to-do list name."
+      "invalid_list_name": "Enter a non-empty to-do list name.",
+      "no_portals": "No supported student or parent portal was found.",
+      "mfa_required": "K12Net requires multi-factor authentication. Complete the required steps in K12Net before retrying; interactive MFA is not supported.",
+      "password_change_required": "K12Net requires a password change. Change your password in K12Net before retrying."
     },
     "abort": {
       "already_configured": "This account is already configured.",

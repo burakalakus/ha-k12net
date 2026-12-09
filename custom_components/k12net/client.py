@@ -6,15 +6,21 @@ import aiohttp
 from .const import APP_ID,HAPP_ID
 from .model import SchemaError,records,msg_id,field
 from .sender import guid_key, display_sender, role_metadata, personal_metadata
+from .portal import portal_choices
 class AuthenticationError(Exception): pass
 class ApiError(Exception): pass
+class MFARequired(AuthenticationError): pass
+class PasswordChangeRequired(AuthenticationError): pass
 class Client:
     def __init__(self,data):
         self.data=data
-        for k in ('auth_subdomain','portal_subdomain'):
-            if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',data[k]): raise ValueError('Invalid K12 subdomain')
-        self.auth=f"https://{data['auth_subdomain']}.k12net.com/GWCore.Web/api/"
-        self.portal=f"https://{data['portal_subdomain']}.k12net.com/SPCore.Web/api/"
+        auth=data.get('auth_subdomain','okul')
+        portal=data.get('portal_subdomain')
+        for value in (auth,portal):
+            if value is not None and not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',value):
+                raise ValueError('Invalid K12 subdomain')
+        self.auth=f"https://{auth}.k12net.com/GWCore.Web/api/"
+        self.portal=f"https://{portal}.k12net.com/SPCore.Web/api/" if portal else None
         self.session=aiohttp.ClientSession(headers={'AppID':APP_ID,'HAppID':HAPP_ID,'Content-Type':'application/json'},timeout=aiohttp.ClientTimeout(total=25))
         self._lock=asyncio.Lock()
         self._logged=False
@@ -31,11 +37,25 @@ class Client:
             if res.status==204: return None
             try: return await res.json(content_type=None)
             except (ValueError,aiohttp.ContentTypeError): raise SchemaError('K12 response is not JSON') from None
-    async def _login(self):
+    async def _authenticate(self):
         self.session.cookie_jar.clear(); self._logged=False
         await self._request('POST',self.auth+'Login/Validate',{'UserName':self.data['username'],'Password':self.data['password'],'CreatePersistentCookie':False})
         if not any(c.key in ('.K12NETAUTH','.AspNetCore..K12NETAUTH') for c in self.session.cookie_jar): raise AuthenticationError('No authentication cookie returned')
-        await self._request('POST',self.auth+'Portals/SetPortal',self.data['portal_id'])
+    async def discover_portals(self):
+        async with self._lock:
+            await self._authenticate()
+            return portal_choices(await self._request('GET',self.auth+'Portals'))
+    async def _login(self):
+        await self._authenticate()
+        if not self.portal or not self.data.get('portal_id'):
+            raise SchemaError('Missing selected portal')
+        result=await self._request('POST',self.auth+'Portals/SetPortal',self.data['portal_id'])
+        if field(result,'IsMFARequired') is True:
+            raise MFARequired('K12 MFA required')
+        if field(result,'IsPasswordChangeRequired') is True:
+            raise PasswordChangeRequired('K12 password change required')
+        if field(result,'IsPortalSet') is False:
+            raise AuthenticationError('K12 portal was not selected')
         self._logged=True
     async def api(self,method,path,body=None):
         async with self._lock:
