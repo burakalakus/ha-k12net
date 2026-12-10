@@ -69,9 +69,9 @@ class Client:
         for row in items: msg_id(row)
         return items
     async def unread(self):
-        items=records(await self.api('POST','Messages/Unread'))
-        for row in items: msg_id(row)
-        return items
+        # Validate individual IDs in the coordinator so one bad row cannot
+        # block processing of otherwise valid unread messages.
+        return records(await self.api('POST','Messages/Unread'))
     async def unread_count(self):
         value=await self.api('GET','Messages/UnreadCount')
         if isinstance(value,int) and not isinstance(value,bool) and value>=0: return value

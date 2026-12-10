@@ -88,7 +88,29 @@ class Runtime:
         self.stats['sender_lookup_requested']=len(requested)
         self.stats['resolved_senders']=sum(1 for t in self.data['tasks'].values() if t.get('sender') and t.get('status')!='completed' and not t.get('deleted') and not t.get('cancelled'))
 
-    async def flush_reads(self, rows, unread_count):
+    async def normalize_message(self, row):
+        """Preserve the original detail-fetch path; also recover empty text."""
+        if field(row,'Body','Content','MessageBody') is None:
+            return normalize(row, await self.client.detail(msg_id(row)))
+        try:
+            return normalize(row)
+        except SchemaError as exc:
+            if str(exc) != 'Missing message body':
+                raise
+        return normalize(row, await self.client.detail(msg_id(row)))
+
+    def record_message_error(self, stage, exc, position):
+        # SchemaError messages in this package are fixed strings. Other exception
+        # messages can include private school content or provider response data.
+        reason = str(exc) if isinstance(exc, SchemaError) else type(exc).__name__
+        issue = {'stage': stage, 'error': type(exc).__name__,
+                 'reason': reason, 'position': position}
+        self.stats['message_errors'] += 1
+        self.stats['last_message_error'] = issue
+        _LOGGER.error('K12Net message processing failed at %s (position %s): %s; will retry',
+                      stage, position, reason)
+
+    async def flush_reads(self, rows, unread_count, *, complete=True):
         """Drain explicit completion receipts without repeating AI extraction."""
         queue=dict(list(self.data.get('read_queue',{}).items())[:20])
         if not queue:
@@ -105,14 +127,11 @@ class Runtime:
             row=by_id.get(guid_key(source))
             if row is None:
                 # A missing row is only sufficient if the unread collection is complete.
-                if unread_count is not None and unread_count==len(rows):
+                if complete and unread_count is not None and unread_count==len(rows):
                     acknowledged[source]=fingerprint
                 continue
             try:
-                if field(row,'Body','Content','MessageBody') is None:
-                    msg=normalize(row,await self.client.detail(msg_id(row)))
-                else:
-                    msg=normalize(row)
+                msg=await self.normalize_message(row)
             except Exception:
                 continue
             if msg['fingerprint']!=fingerprint:
@@ -133,7 +152,7 @@ class Runtime:
                 if len(affected)<len(candidates): error='unconfirmed_response'
             except Exception as exc:
                 error=type(exc).__name__
-                _LOGGER.warning('K12Net read receipt failed (%s); retained for retry',error)
+                _LOGGER.error('K12Net read receipt failed (%s); retained for retry',error)
         async with self.lock:
             updated=deepcopy(self.data)
             for source,fp in discard.items():
@@ -155,31 +174,48 @@ class Runtime:
         if self.sync_lock.locked(): return
         async with self.sync_lock:
             try:
-                self.stats={'poll_minutes':self.config['poll_minutes'],'source':'unread','unread_count':None,'unread_returned':None,'recent_count':None,'newest_unread_date':None,'ai_calls':0,'rechecked_unlinked':0,'tasks_created':0,'processed_total':len(self.data['processed'])}
+                stage='fetch_unread'
+                self.stats={'poll_minutes':self.config['poll_minutes'],'source':'unread','unread_count':None,'unread_returned':None,'recent_count':None,'newest_unread_date':None,'ai_calls':0,'ai_successes':0,'message_errors':0,'last_message_error':None,'last_poll_completed':None,'rechecked_unlinked':0,'tasks_created':0,'processed_total':len(self.data['processed'])}
                 try: self.stats['unread_count']=await self.client.unread_count()
                 except Exception: pass
                 # A count alone cannot detect replacements or edits.
-                rows=await self.client.unread()
-                rows,self.stats['unread_count']=await self.flush_reads(rows,self.stats['unread_count'])
-                self.stats['unread_returned']=len(rows)
-                dates=[message_date(field(row,*DATE_FIELDS)) for row in rows]
-                self.stats['newest_unread_date']=max(dates).isoformat() if dates else None
+                raw_rows=await self.client.unread()
+                rows=[]
+                for position,row in enumerate(raw_rows,1):
+                    try: msg_id(row)
+                    except SchemaError as exc:
+                        self.record_message_error('message_id',exc,position)
+                        continue
+                    rows.append(row)
+                invalid_count=len(raw_rows)-len(rows)
+                stage='read_receipts'
+                rows,self.stats['unread_count']=await self.flush_reads(
+                    rows,self.stats['unread_count'],complete=not invalid_count)
+                self.stats['unread_returned']=len(rows)+invalid_count
+                stage='select_messages'
+                dates=[]
                 cutoff=dt_util.now().date()-timedelta(days=self.config['lookback_days'])
                 selected=[]
-                for row in rows:
-                    stamp=message_date(field(row,*DATE_FIELDS))
+                for position,row in enumerate(rows,1):
+                    try: stamp=message_date(field(row,*DATE_FIELDS))
+                    except (ValueError,OverflowError,OSError) as exc:
+                        self.record_message_error('message_date',exc,position)
+                        continue
+                    dates.append(stamp)
                     if stamp>=cutoff: selected.append((stamp,row))
+                self.stats['newest_unread_date']=max(dates).isoformat() if dates else None
                 selected.sort(key=lambda x:(x[0], field(x[1],'InsertIndex') if isinstance(field(x[1],'InsertIndex'),int) else 0))
                 self.stats['recent_count']=len(selected)
                 if len(selected)>MAX_DETAILS: raise SchemaError('Recent inbox exceeds safe processing limit')
                 calls=0; pending=False
-                for _,row in selected:
+                for position,(_,row) in enumerate(selected,1):
+                    stage='normalize_message'
                     mid=msg_id(row)
-                    # The unread list contains the complete message; only fetch detail when body is absent.
-                    if field(row,'Body','Content','MessageBody') is not None:
-                        msg=normalize(row)
-                    else:
-                        msg=normalize(row,await self.client.detail(mid))
+                    try:
+                        msg=await self.normalize_message(row)
+                    except Exception as exc:
+                        self.record_message_error(stage,exc,position)
+                        continue
                     unchanged=self.data['processed'].get(mid)==msg['fingerprint']
                     # A changed prompt may recover previously skipped messages. Never
                     # re-evaluate unchanged messages already linked to any task/tombstone.
@@ -191,8 +227,16 @@ class Runtime:
                     if unchanged and not replay: continue
                     if calls>=MAX_AI_PER_SYNC: pending=True; break
                     known=[{'uid':t['uid'],'title':t['title'],'due_date':t.get('due_date',''),'status':t['status']} for t in self.data['tasks'].values() if not t.get('deleted') and not t.get('cancelled') and (not t.get('due_date') or t['due_date']>=cutoff.isoformat())][:100]
-                    actions=await self.extract(msg,known); calls+=1
+                    stage='extract_actions'
+                    calls+=1
                     self.stats['ai_calls']=calls
+                    try:
+                        actions=await self.extract(msg,known)
+                    except Exception as exc:
+                        self.record_message_error(stage,exc,position)
+                        continue
+                    self.stats['ai_successes']+=1
+                    stage='persist_tasks'
                     async with self.lock:
                         updated=deepcopy(self.data)
                         # Historical rechecks may discover missing tasks, but must
@@ -209,13 +253,26 @@ class Runtime:
                         updated['decisions'][mid]={'date':msg['date'],'evaluated_at':datetime.now(timezone.utc).isoformat(),'actions':len(actions),'created':created,'rechecked':replay}
                         await self.save(updated)
                         self.stats['processed_total']=len(self.data['processed'])
+                stage='enrich_senders'
                 await self.enrich_senders(rows)
+                stage='finish_sync'
                 async with self.lock:
-                    updated=deepcopy(self.data); updated['last_sync']=datetime.now(timezone.utc).isoformat(); updated['initialized']=True
-                    self.error='pending' if pending else ('no_recent_unread' if rows and not selected else None)
+                    updated=deepcopy(self.data)
+                    self.stats['last_poll_completed']=datetime.now(timezone.utc).isoformat()
+                    if self.stats['message_errors']:
+                        # Successful messages are already persisted; failed ones remain
+                        # unprocessed and unread. Do not advance last successful sync.
+                        self.error='partial_error'
+                    else:
+                        updated['last_sync']=self.stats['last_poll_completed']
+                        updated['initialized']=True
+                        self.error='pending' if pending else ('no_recent_unread' if rows and not selected else None)
                     await self.save(updated)
             except asyncio.CancelledError: raise
             except Exception as exc:
                 self.error=type(exc).__name__
-                _LOGGER.warning('K12Net sync failed (%s); retained local tasks for retry',self.error)
+                reason=str(exc) if isinstance(exc,SchemaError) else self.error
+                self.stats['sync_error_stage']=stage
+                self.stats['sync_error_reason']=reason
+                _LOGGER.error('K12Net sync failed at %s (%s); retained local tasks for retry',stage,reason)
                 async_dispatcher_send(self.hass,self.signal)

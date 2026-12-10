@@ -70,7 +70,8 @@ def normalize(row, detail=None):
     mid=msg_id(row)
     stamp=message_date(field(data,*DATE_FIELDS))
     subject=plain(field(data,'Subject','Title','MessageSubject'))
-    body=plain(field(data,'Body','Content','MessageBody','MessageContent','MessageText','Text','HTMLBody','HtmlContent','Description','Message'))
+    body=next((text for name in ('Body','Content','MessageBody','MessageContent','MessageText','Text','HTMLBody','HtmlContent','Description','Message')
+               if (text:=plain(field(data,name)))), '')
     if not body: raise SchemaError('Missing message body')
     if len(body)>20000: raise SchemaError('Message too long for automatic processing')
     content={'date':stamp.isoformat(),'subject':subject[:500],'body':body}
